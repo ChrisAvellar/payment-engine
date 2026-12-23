@@ -29,9 +29,9 @@ public class AccountRepository {
                 .param(id).query(Account.class).optional();
     }
 
-    public Optional<Account> findSystemAccount(String currency) {
-        return jdbc.sql("SELECT " + COLUMNS + " FROM accounts WHERE system AND currency = ?")
-                .param(currency).query(Account.class).optional();
+    public Account system(SystemAccount role, String currency) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM accounts WHERE system AND owner = ? AND currency = ?")
+                .params(role.owner, currency).query(Account.class).single();
     }
 
     /**

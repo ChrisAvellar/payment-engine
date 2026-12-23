@@ -5,12 +5,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
-import com.zaxxer.hikari.HikariDataSource;
 import dev.ledger.payments.transfer.TransferCompleted;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.junit.jupiter.api.Test;
@@ -36,8 +33,6 @@ class FailureTest extends IntegrationTest {
     ConsumerFactory<String, String> consumers;
     @Autowired
     JsonMapper json;
-    @Autowired
-    HikariDataSource pool;
 
     @Test
     void transfersKeepWorkingWhileKafkaIsDownAndNoEventIsLost() throws Exception {
@@ -70,24 +65,6 @@ class FailureTest extends IntegrationTest {
         List<UUID> ids = IntStream.range(0, 10).mapToObj(i -> accountWith(1_000_00)).toList();
         String run = key();
         AtomicInteger clientErrors = new AtomicInteger();
-        AtomicBoolean loadRunning = new AtomicBoolean(true);
-
-        Thread chaos = Thread.ofPlatform().start(() -> {
-            while (loadRunning.get()) {
-                try {
-                    TimeUnit.MILLISECONDS.sleep(150);
-                    jdbc.sql("""
-                            SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
-                            WHERE datname = current_database() AND pid <> pg_backend_pid()""")
-                            .query(Long.class).single();
-                } catch (InterruptedException e) {
-                    return;
-                } catch (RuntimeException e) {
-                    // The pool handed over a connection that this very thread had killed.
-                }
-            }
-        });
-
         List<Callable<Void>> tasks = new ArrayList<>();
         for (int i = 0; i < 4_000; i++) {
             String key = run + "-" + i;
@@ -98,13 +75,7 @@ class FailureTest extends IntegrationTest {
                 return null;
             });
         }
-        try {
-            runConcurrently(16, tasks);
-        } finally {
-            loadRunning.set(false);
-            chaos.join();
-            pool.getHikariPoolMXBean().softEvictConnections(); // the assertions below need live connections
-        }
+        whileKillingDatabaseConnections(() -> runConcurrently(16, tasks));
 
         System.out.println("Requests that failed and were retried: " + clientErrors.get());
         assertThat(clientErrors.get()).as("the fault injection must actually hurt").isPositive();

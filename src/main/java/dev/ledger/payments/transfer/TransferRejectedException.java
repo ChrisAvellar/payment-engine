@@ -9,7 +9,7 @@ public class TransferRejectedException extends RuntimeException {
 
     private final Reason reason;
 
-    TransferRejectedException(Reason reason, String message) {
+    public TransferRejectedException(Reason reason, String message) {
         super(message);
         this.reason = reason;
     }

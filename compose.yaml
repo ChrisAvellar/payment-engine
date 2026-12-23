@@ -32,15 +32,26 @@ services:
       timeout: 10s
       retries: 20
 
+  bank:
+    image: python:3.13-alpine
+    command: python /bank.py
+    volumes: ["./bank-simulator/bank.py:/bank.py:ro"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
+      interval: 2s
+      retries: 15
+
   app:
     build: .
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/payments
       KAFKA_SERVERS: kafka:19092
+      BANK_URL: http://bank:8000
     ports: ["127.0.0.1:8080:8080"]
     depends_on:
       postgres: { condition: service_healthy }
       kafka: { condition: service_healthy }
+      bank: { condition: service_healthy }
 
   # docker compose run --rm k6
   k6:

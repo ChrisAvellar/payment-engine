@@ -9,7 +9,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.zaxxer.hikari.HikariDataSource;
 import dev.ledger.payments.account.AccountRepository;
 import dev.ledger.payments.outbox.OutboxRepository;
 import dev.ledger.payments.reconciliation.ReconciliationController;
@@ -25,6 +27,10 @@ import static org.awaitility.Awaitility.await;
 
 /** Real Postgres and Kafka, started once and shared by all subclasses. */
 @SpringBootTest(properties = {
+        "bank.read-timeout=2s",
+        "payouts.poll-interval=100ms",
+        "payouts.lease=5s",
+        "payouts.max-retry-delay=2s",
         // Failures injected on purpose would otherwise print thousands of stack traces.
         "logging.level.com.zaxxer.hikari=ERROR",
         "logging.level.org.apache.kafka=WARN",
@@ -44,6 +50,8 @@ abstract class IntegrationTest {
     ReconciliationController reconciliation;
     @Autowired
     JdbcClient jdbc;
+    @Autowired
+    HikariDataSource pool;
 
     static String key() {
         return UUID.randomUUID().toString();
@@ -88,6 +96,37 @@ abstract class IntegrationTest {
                           (a.transfers_in, a.transfers_out, (a.total_received - a.total_sent)::numeric)""")
                     .query(Long.class).single()).isZero();
         });
+    }
+
+    interface Work {
+        void run() throws Exception;
+    }
+
+    /** Runs the work while every connection of the application is killed again and again. */
+    void whileKillingDatabaseConnections(Work work) throws Exception {
+        AtomicBoolean running = new AtomicBoolean(true);
+        Thread chaos = Thread.ofPlatform().start(() -> {
+            while (running.get()) {
+                try {
+                    TimeUnit.MILLISECONDS.sleep(150);
+                    jdbc.sql("""
+                            SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+                            WHERE datname = current_database() AND pid <> pg_backend_pid()""")
+                            .query(Long.class).single();
+                } catch (InterruptedException e) {
+                    return;
+                } catch (RuntimeException e) {
+                    // The pool handed over a connection that this very thread had killed.
+                }
+            }
+        });
+        try {
+            work.run();
+        } finally {
+            running.set(false);
+            chaos.join();
+            pool.getHikariPoolMXBean().softEvictConnections(); // assertions need live connections
+        }
     }
 
     /** Tasks still running after a minute are cancelled, which fails the test instead of hanging the build. */
