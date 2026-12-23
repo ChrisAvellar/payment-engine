@@ -4,14 +4,19 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Recomputes the books from the entries and compares them with the stored balances. */
+/**
+ * Recomputes the books from the entries and compares them with the stored balances, and checks
+ * that the money parked in clearing is exactly what pending payouts have reserved.
+ */
 @RestController
 public class ReconciliationController {
 
-    public record Report(long entriesSum, long divergentAccounts, long unbalancedTransfers) {
+    public record Report(long entriesSum, long divergentAccounts, long unbalancedTransfers,
+            long clearingDifference) {
 
         public boolean isConsistent() {
-            return entriesSum == 0 && divergentAccounts == 0 && unbalancedTransfers == 0;
+            return entriesSum == 0 && divergentAccounts == 0 && unbalancedTransfers == 0
+                    && clearingDifference == 0;
         }
     }
 
@@ -34,7 +39,11 @@ public class ReconciliationController {
                   (SELECT count(*) FROM transfers t
                      LEFT JOIN (SELECT transfer_id, sum(amount) AS total, count(*) AS n
                                   FROM ledger_entries GROUP BY transfer_id) e ON e.transfer_id = t.id
-                    WHERE e.n IS DISTINCT FROM 2 OR e.total <> 0) AS unbalanced_transfers""")
+                    WHERE e.n IS DISTINCT FROM 2 OR e.total <> 0) AS unbalanced_transfers,
+                  (SELECT coalesce(sum(abs(a.balance - coalesce(p.reserved, 0))), 0)::bigint FROM accounts a
+                     LEFT JOIN (SELECT currency, sum(amount) AS reserved FROM payouts
+                                 WHERE status = 'PENDING' GROUP BY currency) p ON p.currency = a.currency
+                    WHERE a.system AND a.owner = 'payouts-clearing') AS clearing_difference""")
                 .query(Report.class).single();
     }
 }

@@ -10,4 +10,4 @@ They live in one service and one database. Kafka is the boundary: anything that 
 
 ## Consequences
 - The central guarantee is a local transaction, not a distributed protocol.
-- A saga becomes necessary only when a step leaves this database, such as an external bank payout. That is the next item on the roadmap.
+- A saga is used only where a step leaves this database: the external bank payout (see ADR 5).

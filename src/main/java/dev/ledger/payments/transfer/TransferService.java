@@ -7,9 +7,11 @@ import java.util.UUID;
 import dev.ledger.payments.account.Account;
 import dev.ledger.payments.account.AccountNotFoundException;
 import dev.ledger.payments.account.AccountRepository;
+import dev.ledger.payments.account.SystemAccount;
 import dev.ledger.payments.outbox.OutboxRepository;
 import dev.ledger.payments.transfer.TransferRejectedException.Reason;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -18,6 +20,9 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class TransferService {
+
+    /** Reserved for the engine's own steps; the API refuses client keys that start with it. */
+    public static final String INTERNAL_KEY_PREFIX = "internal:";
 
     /** @param replayed true when the key had already been used and nothing was moved this time */
     public record Result(Transfer transfer, boolean replayed) {
@@ -42,15 +47,24 @@ public class TransferService {
     @Transactional
     public Result deposit(String key, UUID to, long amount) {
         Account target = accounts.find(to).orElseThrow(() -> new AccountNotFoundException(to));
-        Account external = accounts.findSystemAccount(target.currency()).orElseThrow();
+        Account external = accounts.system(SystemAccount.EXTERNAL_CASH, target.currency());
+        if (target.system()) {
+            throw new TransferRejectedException(Reason.SYSTEM_ACCOUNT, "System accounts cannot receive deposits");
+        }
         return move(key, external.id(), to, amount, target.currency(), true);
+    }
+
+    /** A step of a larger operation, which may touch system accounts. Joins the caller's transaction. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Result internal(String key, UUID from, UUID to, long amount, String currency) {
+        return move(key, from, to, amount, currency, true);
     }
 
     Optional<Transfer> find(UUID id) {
         return transfers.find(id);
     }
 
-    private Result move(String key, UUID from, UUID to, long amount, String currency, boolean deposit) {
+    private Result move(String key, UUID from, UUID to, long amount, String currency, boolean systemAllowed) {
         if (from.equals(to)) {
             throw new TransferRejectedException(Reason.SAME_ACCOUNT, "Source and destination are the same account");
         }
@@ -64,7 +78,7 @@ public class TransferService {
         }
 
         // Checked only after the key: a retry must get its original answer even if funds are gone by now.
-        if (target.system() || (source.system() && !deposit)) {
+        if (!systemAllowed && (source.system() || target.system())) {
             throw new TransferRejectedException(Reason.SYSTEM_ACCOUNT, "System accounts cannot be used in transfers");
         }
         if (!source.currency().equals(currency) || !target.currency().equals(currency)) {

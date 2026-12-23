@@ -1,6 +1,6 @@
 # Payment Engine
 
-A double-entry ledger that moves money between accounts and stays correct when things break: duplicate requests, concurrent spending, dropped database connections, Kafka outages.
+A double-entry ledger that moves money between accounts and stays correct when things break: duplicate requests, concurrent spending, dropped database connections, Kafka outages, banks that never answer.
 
 **Java 21 · Spring Boot 4 · PostgreSQL · Kafka · Testcontainers · k6**
 
@@ -15,9 +15,11 @@ A double-entry ledger that moves money between accounts and stays correct when t
 | Transfers work while Kafka is down, and no event is lost | Transactional outbox | `transfersKeepWorkingWhileKafkaIsDownAndNoEventIsLost` |
 | An event delivered twice counts once | Deduplication row committed with the effect | `anEventDeliveredTwiceCountsOnce` |
 | A malformed message does not block the queue | Dead letter topic | `aMalformedMessageGoesToTheDeadLetterTopicWithoutBlockingTheOthers` |
+| A payout is never paid twice nor lost, even if the bank's reply is | Saga that compensates only an explicit refusal | `aLostReplyIsAskedAgainInsteadOfRefunded` |
+| Ledger and bank agree on every payout after database failures | State machine with leases and idempotent steps | `ledgerAndBankAgreeEvenWhenDatabaseConnectionsAreKilled` |
 | Books always balance and history is never edited | Database triggers and constraints | `DatabaseGuardsTest` |
 
-Tests run against real Postgres and Kafka containers, with no mocks.
+Tests run against real Postgres and Kafka containers, with no mocks. The bank is a [small simulator](bank-simulator/bank.py) that can refuse, fail, or pay and drop the reply.
 
 ## Architecture
 
@@ -33,6 +35,18 @@ flowchart LR
     Kafka --> Consumer[Activity consumer<br/>deduplicates]
     Kafka -.->|after retries| DLT[(Dead letters)]
 ```
+
+### Paying an external bank
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: funds moved to clearing
+    PENDING --> COMPLETED: bank says PAID
+    PENDING --> REFUNDED: bank says REFUSED,<br/>funds returned
+    PENDING --> PENDING: timeout or error,<br/>ask again with the same id
+```
+
+A timeout is not a refusal: the bank may have paid. The engine keeps the money reserved and asks again instead of guessing.
 
 ## Run it
 
@@ -59,9 +73,17 @@ curl localhost:8080/accounts/$ANA/entries
 curl localhost:8080/reconciliation
 ```
 
-Run the last transfer again: it returns the original with `Idempotency-Replayed: true` and moves nothing.
+Run the transfer again: it returns the original with `Idempotency-Replayed: true` and moves nothing.
 
-Tests (JDK 21 and Docker): `./mvnw verify`. Metrics: `/actuator/prometheus`; `outbox_pending` is the one to alert on.
+Try a payout. The destination decides how the simulated bank behaves: `refused-x`, `lost-reply-x`, `unstable-x`, or anything else to be paid.
+
+```bash
+curl -i -X POST localhost:8080/payouts -H 'Idempotency-Key: po-1' -H 'Content-Type: application/json' \
+     -d "{\"accountId\":\"$ANA\",\"destination\":\"lost-reply-pix\",\"amount\":2000}"
+curl localhost:8080/payouts/$PAYOUT   # PENDING, then COMPLETED with attempts: 2
+```
+
+Tests (JDK 21 and Docker): `./mvnw verify`. Metrics: `/actuator/prometheus`; alert on `outbox_pending` and `payouts_oldest_pending_seconds`.
 
 ## Load test
 
@@ -71,7 +93,7 @@ Tests (JDK 21 and Docker): `./mvnw verify`. Metrics: `/actuator/prometheus`; `ou
 |---|---|---|---|---|---|---|
 | 52,339 | ~1,500/s | 13 ms | 52 ms | 88 ms | 0 | consistent |
 
-A single run with the application, Postgres, Kafka and k6 sharing one development machine (Docker Desktop, 16 CPUs, 8 GB). Read it as an order of magnitude, not a capacity figure.
+A single run, before payouts were added, with the application, Postgres, Kafka and k6 sharing one development machine (Docker Desktop, 16 CPUs, 8 GB). Read it as an order of magnitude, not a capacity figure.
 
 ## Design decisions
 
@@ -79,17 +101,18 @@ A single run with the application, Postgres, Kafka and k6 sharing one developmen
 2. [Pessimistic locks in a fixed order](docs/adr/0002-pessimistic-locking.md)
 3. [Idempotency key stored with the transfer](docs/adr/0003-idempotency.md)
 4. [One service, not several](docs/adr/0004-single-service.md)
+5. [Orchestrated saga for external payouts](docs/adr/0005-payout-saga.md)
 
 ## Known limits
 
 - No authentication or authorization: anyone can deposit, transfer or read `/reconciliation`.
 - Reconciliation scans the whole ledger. Production would check incrementally against periodic snapshots.
 - `outbox` and `processed_events` grow without cleanup.
+- Payouts rely on the bank honouring idempotency keys, and one that never answers needs a person.
 - Local Kafka is a single broker without replication, so it says nothing about losing a broker.
 
 ## Roadmap
 
-- [ ] External bank payout as a saga with compensation
 - [ ] OAuth2, with idempotency keys scoped per client
 - [ ] Distributed tracing across the outbox and Kafka
 - [ ] Outbox cleanup job

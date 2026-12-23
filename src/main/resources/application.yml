@@ -25,6 +25,10 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  task:
+    scheduling:
+      pool:
+        size: 2 # a slow bank must not delay the outbox relay
   lifecycle:
     timeout-per-shutdown-phase: 20s
 
@@ -34,6 +38,16 @@ server:
 outbox:
   poll-interval: 200ms
   batch-size: 200
+
+bank:
+  url: ${BANK_URL:http://localhost:8000}
+  connect-timeout: 2s
+  read-timeout: 5s
+
+payouts:
+  poll-interval: 500ms
+  lease: 60s # must be longer than a call to the bank
+  max-retry-delay: 5m
 
 management:
   endpoints:

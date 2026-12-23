@@ -19,10 +19,12 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-class TransferController {
+public class TransferController {
 
     private static final String KEY = "Idempotency-Key";
-    private static final long MAX_AMOUNT = 1_000_000_000_00L; // one billion, in cents
+    private static final String CLIENT_KEY = "(?!" + TransferService.INTERNAL_KEY_PREFIX + ").*";
+
+    public static final long MAX_AMOUNT = 1_000_000_000_00L; // one billion, in cents
 
     record TransferRequest(@NotNull UUID fromAccount, @NotNull UUID toAccount,
             @Positive @Max(MAX_AMOUNT) long amount, @NotNull @Pattern(regexp = "BRL|USD") String currency) {
@@ -38,14 +40,14 @@ class TransferController {
     }
 
     @PostMapping("/transfers")
-    ResponseEntity<Transfer> transfer(@RequestHeader(KEY) @NotBlank @Size(max = 100) String key,
+    ResponseEntity<Transfer> transfer(@RequestHeader(KEY) @NotBlank @Size(max = 100) @Pattern(regexp = CLIENT_KEY) String key,
             @Valid @RequestBody TransferRequest request) {
         return respond(service.transfer(key, request.fromAccount(), request.toAccount(),
                 request.amount(), request.currency()));
     }
 
     @PostMapping("/accounts/{id}/deposits")
-    ResponseEntity<Transfer> deposit(@RequestHeader(KEY) @NotBlank @Size(max = 100) String key,
+    ResponseEntity<Transfer> deposit(@RequestHeader(KEY) @NotBlank @Size(max = 100) @Pattern(regexp = CLIENT_KEY) String key,
             @PathVariable UUID id, @Valid @RequestBody DepositRequest request) {
         return respond(service.deposit(key, id, request.amount()));
     }
